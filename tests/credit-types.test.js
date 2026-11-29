@@ -36,7 +36,6 @@ const musicXml = credits => `<?xml version="1.0" encoding="UTF-8"?>
 
 describe('Text block types from <credit-type>', { timeout: 30000 }, () => {
   const load = async credits => {
-    document.body.innerHTML = '<div id="score-container"></div>';
     ChScore.prototype._drawScore = function() {};
     const score = new ChScore('#score-container');
     await score.load('musicxml', { scoreContent: musicXml(credits) });

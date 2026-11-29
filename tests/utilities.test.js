@@ -3980,3 +3980,123 @@ describe('_measuresFrom() grouping', () => {
         '5:partial-pickdown']);
   });
 });
+
+
+// ============================================================
+// _optimizeMusicXml — directions as Verovio draws them
+// ============================================================
+describe('_optimizeMusicXml() — directions', () => {
+  let score;
+
+  beforeAll(() => {
+    document.body.innerHTML = '<div id="score-container"></div>';
+    score = new ChScore('#score-container');
+  });
+
+  const note = '<note default-x="20"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>';
+  const scoreXml = (...parts) => '<score-partwise><part id="P1"><measure number="1">'
+    + '<attributes><divisions>4</divisions><time><beats>6</beats><beat-type>8</beat-type></time></attributes>'
+    + parts.join('') + '</measure></part></score-partwise>';
+  const parse = musicXml => new DOMParser().parseFromString(musicXml, 'text/xml');
+
+  it('should take a direction\'s justify as its halign', () => {
+    const musicXml = scoreXml(note, '<direction><direction-type><words justify="right" default-x="207">D.S. al Coda</words></direction-type></direction>');
+    expect(parse(score._optimizeMusicXml(musicXml)).querySelector('words').getAttribute('halign')).toBe('right');
+  });
+
+  it('should set a segno on its barline a beat back', () => {
+    const musicXml = scoreXml('<direction><direction-type><segno default-x="-4"/></direction-type><sound segno="11"/></direction>', note);
+    const direction = parse(score._optimizeMusicXml(musicXml)).querySelector('direction');
+    // A 6/8 beat (an eighth) in divisions of 4 to the quarter: 2
+    expect(direction.querySelector('offset').textContent).toBe('-2');
+    expect([...direction.children].map(child => child.localName)).toEqual(['direction-type', 'offset', 'sound']);
+  });
+
+  it('should leave a segno set over a note past the barline', () => {
+    const musicXml = scoreXml('<direction><direction-type><segno default-x="40"/></direction-type></direction>', note);
+    expect(score._optimizeMusicXml(musicXml)).toBe(musicXml);
+  });
+
+  it('should keep one non-breaking space where words meet another piece, and no xml:space', () => {
+    const musicXml = scoreXml('<direction><direction-type><words xml:space="preserve">to Coda   </words></direction-type>'
+      + '<direction-type><coda/></direction-type></direction>', note);
+    const words = parse(score._optimizeMusicXml(musicXml)).querySelector('words');
+    expect(words.textContent).toBe('to Coda\u00A0');
+    expect(words.hasAttribute('xml:space')).toBe(false);
+  });
+
+  it('should trim words alone in their direction, and drop their xml:space', () => {
+    const musicXml = scoreXml('<direction><direction-type><words xml:space="preserve">  rit.  </words></direction-type></direction>', note);
+    const words = parse(score._optimizeMusicXml(musicXml)).querySelector('words');
+    expect(words.textContent).toBe('rit.');
+    expect(words.hasAttribute('xml:space')).toBe(false);
+  });
+
+  it('should put words after a metronome mark in its reading', () => {
+    const musicXml = scoreXml('<direction><direction-type><metronome><beat-unit>quarter</beat-unit><beat-unit-dot/>'
+      + '<per-minute>42–48</per-minute></metronome></direction-type><direction-type><words>Conduct in 2</words></direction-type>'
+      + '<sound tempo="63"/></direction>', note);
+    const direction = parse(score._optimizeMusicXml(musicXml)).querySelector('direction');
+    expect(direction.querySelector('per-minute').textContent).toBe('42–48  Conduct in 2');
+    expect(direction.querySelector('words')).toBeNull();
+  });
+
+  it('should write a swing figure in the mark\'s reading, with its playback', () => {
+    // As Finale writes This Little Light of Mine (HHC 1028)
+    const musicXml = scoreXml('<direction><direction-type><metronome><beat-unit>half</beat-unit><per-minute>63–76</per-minute></metronome></direction-type>'
+      + '<direction-type><symbol>metNoteQuarterUp</symbol><symbol>textBlackNoteFrac8thLongStem</symbol><words> = </words>'
+      + '<symbol>metNoteQuarterUp</symbol><words> triplet</words><symbol>metNote8thUp</symbol><words>   Conduct in 2</words></direction-type>'
+      + '<sound tempo="152"/></direction>', note);
+    const direction = parse(score._optimizeMusicXml(musicXml)).querySelector('direction');
+    expect(direction.querySelector('per-minute').textContent).toBe('63–76 (♫ = ♩³♪)  Conduct in 2');
+    expect(direction.querySelector('symbol')).toBeNull();
+    expect(direction.querySelector('sound swing first').textContent).toBe('2');
+    expect(direction.querySelector('sound').getAttribute('tempo')).toBe('152');
+  });
+
+  it('should write a direction doubled in one place once', () => {
+    // As Finale writes This Little Light of Mine (HHC 1028): its tempo mark twice, before the first note
+    const tempo = '<direction placement="above"><direction-type><metronome><beat-unit>half</beat-unit><per-minute>63–76</per-minute></metronome></direction-type></direction>';
+    const twice = parse(score._optimizeMusicXml(scoreXml(tempo, tempo, note)));
+    expect(twice.querySelectorAll('direction').length).toBe(1);
+    // The same mark again after a note is another mark
+    const apart = parse(score._optimizeMusicXml(scoreXml(tempo, note, tempo, note)));
+    expect(apart.querySelectorAll('direction').length).toBe(2);
+  });
+
+  it('should write a swing figure of <metronome-note>s in the mark\'s reading', () => {
+    // As resource-parser writes This Little Light of Mine (HHC 1028): the mark, its figure, its words, in printed order
+    const tuplet = type => `<metronome-tuplet type="${type}" bracket="yes"><actual-notes>3</actual-notes><normal-notes>2</normal-notes><normal-type>eighth</normal-type></metronome-tuplet>`;
+    const figure = '<metronome><metronome-note><metronome-type>eighth</metronome-type><metronome-beam number="1">begin</metronome-beam></metronome-note>'
+      + '<metronome-note><metronome-type>eighth</metronome-type><metronome-beam number="1">end</metronome-beam></metronome-note>'
+      + '<metronome-relation>equals</metronome-relation>'
+      + `<metronome-note><metronome-type>quarter</metronome-type>${tuplet('start')}</metronome-note>`
+      + `<metronome-note><metronome-type>eighth</metronome-type>${tuplet('stop')}</metronome-note></metronome>`;
+    const musicXml = scoreXml('<direction><direction-type><metronome><beat-unit>half</beat-unit><per-minute>63–76</per-minute></metronome></direction-type>'
+      + `<direction-type>${figure}</direction-type><direction-type><words>\u00A0Conduct in 2</words></direction-type>`
+      + '<sound tempo="126"><swing><first>2</first><second>1</second><swing-type>eighth</swing-type></swing></sound></direction>', note);
+    const direction = parse(score._optimizeMusicXml(musicXml)).querySelector('direction');
+    expect(direction.querySelector('per-minute').textContent).toBe('63–76 (♫ = ♩³♪)  Conduct in 2');
+    expect(direction.querySelector('metronome-note')).toBeNull();
+    expect(direction.querySelector('words')).toBeNull();
+    expect(direction.querySelectorAll('sound swing').length).toBe(1);
+    // A figure with no mark: its words
+    const alone = parse(score._optimizeMusicXml(scoreXml(`<direction><direction-type>${figure.replace('<metronome>', '<metronome default-x="40">')}</direction-type></direction>`, note)));
+    expect(alone.querySelector('words').textContent).toBe('♫ = ♩³♪');
+    expect(alone.querySelector('words').getAttribute('default-x')).toBe('40');
+  });
+
+  it('should make a dynamic written as a symbol among words a dynamic', () => {
+    // As Finale writes Prelude in F (CSB 298): "(" mp "second time" ")"
+    const musicXml = scoreXml('<direction><direction-type><words>(</words><symbol>dynamicMP</symbol><words>   </words>'
+      + '<words>second time</words><words>)</words></direction-type></direction>', note);
+    const direction = parse(score._optimizeMusicXml(musicXml)).querySelector('direction');
+    const pieces = [...direction.querySelectorAll('direction-type > *')];
+    expect(pieces.map(piece => piece.localName)).toEqual(['words', 'dynamics', 'words', 'words']);
+    expect(direction.querySelector('dynamics > mp')).not.toBeNull();
+    expect(pieces[2].textContent).toBe('\u00A0second time');
+    // No space inside the parentheses
+    expect(pieces[0].textContent).toBe('(');
+    expect(pieces[3].textContent).toBe(')');
+  });
+});

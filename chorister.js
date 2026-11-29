@@ -1101,9 +1101,11 @@ ChScore.prototype._optimizeMusicXml = function (musicXml) {
     || (!hasHarmony && /<words[^>]*>\s*\(?(?:do|re|mi|fa|sol|la|si)/i.test(musicXml));
   const hasHarmonyText = hasWordChords || /<degree [^>]*print-object="no"|<bass-(?:step|separator) [^>]*text=/.test(musicXml);
   const hasOtherArticulations = musicXml.includes('<other-articulation');
+  // (What _optimizeDirections fixes: a tempo mark, symbols, justify, a sign, spaces at a words' edge)
+  const hasDirections = /<metronome|<symbol|justify=|<segno|<coda|<words[^>]*>\s|\s<\/words>/.test(musicXml);
   this._textBlockStyles = new Map();
   if (!hasIntroBrackets && !hasLyrics && !hasTextBlocks && !hasEndings && !hasTimeOnly && !hasStems
-    && !hasJumps && !hasRests && !hasGrace && !hasHarmonyText && !hasOtherArticulations) return musicXml;
+    && !hasJumps && !hasRests && !hasGrace && !hasHarmonyText && !hasOtherArticulations && !hasDirections) return musicXml;
 
   // Finale marks a chord it could only export as words with a processing instruction, which
   // linkedom drops, so the words it marks are tagged before parsing
@@ -1321,6 +1323,9 @@ ChScore.prototype._optimizeMusicXml = function (musicXml) {
     }
   }
 
+  // Directions as Verovio draws them as printed: see _optimizeDirections
+  if (hasDirections || hasIntroBrackets) changed = this._optimizeDirections(parsed, element) || changed;
+
   // Verovio reads @time-only in preference to the jump beside it, so a "to Coda" marked
   // for one playthrough is left out of the expansion entirely. Dropping it takes the jump
   // on the last playthrough, which is what it meant. Example: Close as a Quiet Prayer (HHC)
@@ -1379,8 +1384,8 @@ ChScore.prototype._optimizeMusicXml = function (musicXml) {
     // whitespace-only text, so any other space would come out as a breve.
     for (const elision of parsed.querySelectorAll('lyric > elision')) {
       const text = elision.textContent ?? '';
-      if (/^\s+$/.test(text) && text !== '\u00a0') {
-        elision.textContent = '\u00a0';
+      if (/^\s+$/.test(text) && text !== CH_NBSP) {
+        elision.textContent = CH_NBSP;
         changed = true;
       }
     }
@@ -1451,9 +1456,244 @@ ChScore.prototype._optimizeMusicXml = function (musicXml) {
       });
     }
   }
-
+  
   return changed ? (new XMLSerializer()).serializeToString(parsed) : musicXml;
 }
+
+// A non-breaking space: one Verovio keeps at a text's edge (it trims an ordinary one)
+const CH_NBSP = '\u00A0';
+
+// Directions written so Verovio draws them as printed (as resource-parser writes its own):
+// - A direction's words with `justify` but no `halign` take it as their `halign`: MusicXML's
+//   halign defaults to justify, but Verovio reads only halign (a "D.S. al Coda" set flush right
+//   against its barline, Finale's 179113 Gethsemane).
+// - A dynamic Finale writes as a SMuFL <symbol> among words ("(" mp "second time" ")", CSB 298
+//   Prelude in F) becomes a <dynamics> of its own direction-type, which Verovio draws in place.
+// - A swing figure after a metronome mark, as Finale writes one (symbols and words, "♫ = ♩ triplet
+//   ♪", HHC 1028 This Little Light of Mine) or as resource-parser does (a <metronome> of
+//   <metronome-note>s), becomes Unicode in the mark's reading, "(♫ = ♩³♪)", with its playback's
+//   <swing>; one with no mark becomes words: Verovio draws neither a tempo's symbols nor
+//   <metronome-note>s.
+// - Words after a metronome mark go in its <per-minute> ("42–48  Conduct in 2"), as Finale writes
+//   them in other files: Verovio draws a tempo's words before its mark, its reading in place.
+// - Words meeting another piece of their direction keep one space there, a non-breaking one ("to
+//   Coda 𝄌", "(mp second time)"), as resource-parser writes them: Verovio trims an ordinary space at
+//   a text's edge, and xml:space="preserve" (which Finale sets) makes Safari keep the SVG's
+//   indentation too, so it's dropped. A tempo mark's own spacing is _getScoreMetadata's tempo pass.
+// - A segno or coda sign at its measure's start, set on the barline (default-x at or left of it),
+//   is offset a beat back: Verovio places a sign by time, at the first note, not by default-x.
+// - A direction written twice in one place (the same XML, no note between) is written once: Finale
+//   doubles some (HHC 1028 This Little Light of Mine's tempo mark, drawn twice in its PDF too), and
+//   Verovio draws each.
+ChScore.prototype._optimizeDirections = function (parsed, element) {
+  let changed = false;
+  const dynamicsOf = { dynamicPiano: 'p', dynamicForte: 'f', dynamicMP: 'mp', dynamicMF: 'mf', dynamicPP: 'pp',
+    dynamicFF: 'ff', dynamicPPP: 'ppp', dynamicFFF: 'fff', dynamicFortePiano: 'fp', dynamicSforzando1: 'sf' };
+  const timed = new Set(['note', 'backup', 'forward']);  // (What moves a measure's time on)
+  // A swing figure's notes as Unicode, by Finale's SMuFL symbol and by MusicXML's <metronome-type>
+  const noteOf = { metNoteHalfUp: '𝅗𝅥', metNoteQuarterUp: '♩', metNote8thUp: '♪', metNote16thUp: '𝅘𝅥𝅯', metAugmentationDot: '.' };
+  const noteChars = { breve: '𝅜', whole: '𝅝', half: '𝅗𝅥', quarter: '♩', eighth: '♪', '16th': '𝅘𝅥𝅯' };
+  const raised = { 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶' };
+  // A <metronome> of <metronome-note>s (resource-parser's swing figure) as text: its notes as Unicode, beamed eighths
+  // ♫ (sixteenths ♬), a tuplet's number raised after its first note, "=" for its relation
+  const noteFigure = figure => {
+    const sides = [''];
+    const notes = [...figure.children];
+    for (let k = 0; k < notes.length; k++) {
+      const piece = notes[k];
+      if (piece.localName === 'metronome-relation') {
+        sides.push('');
+        continue;
+      }
+      if (piece.localName !== 'metronome-note') continue;
+      const type = chChild(piece, 'metronome-type')?.textContent.trim();
+      const next = notes[k + 1];
+      if (chChild(piece, 'metronome-beam')?.textContent.trim() === 'begin' && next?.localName === 'metronome-note'
+        && chChild(next, 'metronome-beam')?.textContent.trim() === 'end' && chChild(next, 'metronome-type')?.textContent.trim() === type
+        && (type === 'eighth' || type === '16th')) {
+        sides[sides.length - 1] += type === 'eighth' ? '♫' : '♬';
+        k++;
+        continue;
+      }
+      sides[sides.length - 1] += (noteChars[type] ?? '') + '.'.repeat(chChildren(piece, 'metronome-dot').length);
+      const tuplet = chChild(piece, 'metronome-tuplet');
+      if (tuplet?.getAttribute('type') === 'start') sides[sides.length - 1] += raised[Number.parseInt(chChild(tuplet, 'actual-notes')?.textContent)] ?? '';
+    }
+    return sides.join(' = ');
+  };
+  // A piece of a direction removed, and its direction-type with it once empty
+  const removePiece = piece => {
+    const type = piece.parentNode;
+    piece.remove();
+    if (!type.children.length) type.remove();
+  };
+  // A direction-type split at a child: that child (or what replaces it) and those after it in
+  // direction-types of their own, after it
+  const splitAt = (child, replacement) => {
+    const type = child.parentNode;
+    const after = [];
+    for (let next = child.nextElementSibling; next; next = next.nextElementSibling) after.push(next);
+    const middle = element('direction-type', '');
+    middle.appendChild(replacement);
+    type.parentNode.insertBefore(middle, type.nextSibling);
+    if (after.length) {
+      const rest = element('direction-type', '');
+      for (const next of after) rest.appendChild(next);
+      middle.parentNode.insertBefore(rest, middle.nextSibling);
+    }
+    removePiece(child);
+  };
+
+  // Each direction's fixes
+  const fixDirection = direction => {
+    // Dynamics written as symbols among words
+    for (const symbol of [...direction.querySelectorAll('direction-type > symbol')]) {
+      const dynamic = dynamicsOf[symbol.textContent.trim()];
+      if (!dynamic) continue;
+      const dynamics = element('dynamics', '');
+      dynamics.appendChild(element(dynamic, ''));
+      splitAt(symbol, dynamics);
+      changed = true;
+    }
+
+    // A metronome mark's swing figure and words after it, into its reading; a swing figure with no mark, as words
+    const metronomes = chChildren(direction, 'direction-type').flatMap(type => chChildren(type, 'metronome'))
+      .filter(metronome => metronome.getAttribute('print-object') !== 'no');
+    const metronome = metronomes.find(candidate => chChild(candidate, 'per-minute'));
+    const perMinute = metronome && chChild(metronome, 'per-minute');
+    if (!perMinute) {
+      for (const figure of metronomes.filter(candidate => chChild(candidate, 'metronome-note'))) {
+        const words = element('words', noteFigure(figure));
+        for (const name of ['default-x', 'default-y', 'relative-x', 'relative-y']) {
+          if (figure.hasAttribute(name)) words.setAttribute(name, figure.getAttribute(name));
+        }
+        figure.replaceWith(words);
+        changed = true;
+      }
+    } else {
+      const after = [];
+      let seen = false;
+      for (const piece of direction.querySelectorAll('direction-type > *')) {
+        if (piece === metronome) seen = true;
+        else if (seen && ['words', 'symbol', 'metronome'].includes(piece.localName)) after.push(piece);
+      }
+      // The figure: MusicXML's <metronome-note>s (resource-parser's), or Finale's note symbols, "=", "triplet"
+      // (its ³), up to the first other words
+      const noted = after.find(piece => piece.localName === 'metronome' && chChild(piece, 'metronome-note'));
+      let text = noted ? noteFigure(noted) : null, figure = noted ? [noted] : [];
+      if (!noted) {
+        const sides = [[]];
+        let k = 0;
+        for (; k < after.length; k++) {
+          const piece = after[k], name = piece.textContent.trim();
+          if (piece.localName === 'symbol' && (noteOf[name] || /^text(?:BlackNote|Cont)/.test(name))) sides[sides.length - 1].push(name);
+          else if (piece.localName === 'words' && name === '=') sides.push([]);
+          else if (piece.localName === 'words' && /^(?:triplet|3)$/.test(name)) sides[sides.length - 1].push('³');
+          else if (piece.localName !== 'words' || name) break;  // (Not a space)
+        }
+        const write = notes => notes.some(name => /^text(?:BlackNote|Cont)/.test(name)) && notes.length === 2 ? '♫'
+          : notes.map(name => noteOf[name] ?? name).join('');
+        if (sides.length === 2 && sides.every(side => side.length)) {
+          text = `${write(sides[0])} = ${write(sides[1])}`;
+          figure = after.slice(0, k);
+        }
+      }
+      let reading = perMinute.textContent.trim();
+      if (text !== null) {
+        reading += ` (${text})`;
+        if (text.split(' = ').pop().includes('³')) {  // (A triplet: a swing's 2:1)
+          let sound = chChild(direction, 'sound');
+          if (!sound) direction.appendChild(sound = element('sound', ''));
+          if (!chChild(sound, 'swing')) {
+            const swing = element('swing', '');
+            for (const [name, value] of [['first', '2'], ['second', '1'], ['swing-type', 'eighth']]) swing.appendChild(element(name, value));
+            sound.insertBefore(swing, sound.firstChild);
+          }
+        }
+      }
+      const words = after.filter(piece => !figure.includes(piece) && piece.localName === 'words' && piece.textContent.trim());
+      if (figure.length || words.length) {
+        perMinute.textContent = reading + words.map(piece => `  ${piece.textContent.trim()}`).join('');
+        for (const piece of [...figure, ...words]) removePiece(piece);
+        changed = true;
+      }
+    }
+
+    // One non-breaking space where words meet another piece (as resource-parser's _spaced), none at the
+    // direction's ends, and no xml:space; justify as halign. A space written as words of its own goes on
+    // the words after it
+    const pieces = [...direction.querySelectorAll('direction-type > *')];
+    for (let k = pieces.length - 2; k >= 0; k--) {
+      if (pieces[k].localName !== 'words' || pieces[k].textContent.trim() || pieces[k + 1].localName !== 'words') continue;
+      pieces[k + 1].textContent = ' ' + pieces[k + 1].textContent.trimStart();
+      removePiece(pieces[k]);
+      pieces.splice(k, 1);
+      changed = true;
+    }
+    const apart = other => other && (other.localName !== 'words' || !other.textContent.trim());
+    pieces.forEach((piece, k) => {
+      if (piece.localName !== 'words') return;
+      if (piece.hasAttribute('justify') && !piece.hasAttribute('halign')) {
+        piece.setAttribute('halign', piece.getAttribute('justify'));
+        changed = true;
+      }
+      // (Beside a sign, dynamic or symbol always; beside other words where a space is written: Finale splits
+      // words where their font changes, "2" "박으로"; none inside parentheses, "(mp second time)")
+      const text = piece.textContent;
+      const spaced = (k > 0 && !/^\s*\)/.test(text) && (/^\s/.test(text) || apart(pieces[k - 1])) ? CH_NBSP : '') + text.trim()
+        + (k < pieces.length - 1 && !/\(\s*$/.test(text) && (/\s$/.test(text) || apart(pieces[k + 1])) ? CH_NBSP : '');
+      if (spaced !== text || piece.hasAttribute('xml:space')) {
+        if (spaced) piece.textContent = spaced;
+        piece.removeAttribute('xml:space');
+        changed = true;
+      }
+    });
+  };
+
+  // One walk: each part's measures, its divisions and time as they go (a beat, for a sign on its barline); in each
+  // measure a direction written twice in one place written once (compared in full only where a cheap key matches:
+  // rare), then each direction fixed, a segno or coda before its first note set on its barline
+  const serializer = new XMLSerializer();
+  for (const part of parsed.querySelectorAll('part')) {
+    let divisions = 1, beatType = 4;
+    for (const measure of chChildren(part, 'measure')) {
+      let seen = new Map();
+      for (const child of [...measure.children]) {
+        if (timed.has(child.localName)) seen = new Map();
+        if (child.localName !== 'direction') continue;
+        const key = `${child.children.length}|${child.textContent}`;
+        const twin = seen.get(key);
+        if (twin && serializer.serializeToString(twin) === serializer.serializeToString(child)) {
+          child.remove();
+          changed = true;
+        } else if (!twin) {
+          seen.set(key, child);
+        }
+      }
+      let started = false;
+      for (const child of measure.children) {  // (Live: nothing here adds or removes a measure's children)
+        if (child.localName === 'attributes') {
+          divisions = Number.parseFloat(chChild(child, 'divisions')?.textContent) || divisions;
+          beatType = Number.parseFloat(chChild(child, 'time') && chChild(chChild(child, 'time'), 'beat-type')?.textContent) || beatType;
+        }
+        if (timed.has(child.localName)) started = true;
+        if (child.localName !== 'direction') continue;
+        fixDirection(child);
+        // A segno or coda sign on its barline (default-x at or left of it), before the first note: a beat back
+        if (started || chChild(child, 'offset')) continue;
+        const sign = child.querySelector('direction-type > segno, direction-type > coda');
+        if (!sign || child.querySelector('direction-type > words')) continue;
+        const x = Number.parseFloat(sign.getAttribute('default-x') ?? '0');
+        if (Number.isNaN(x) || x > 10) continue;
+        const offset = element('offset', String(-Math.round(divisions * 4 / beatType)));
+        const types = chChildren(child, 'direction-type');
+        child.insertBefore(offset, types[types.length - 1].nextSibling);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+};
 
 // A MusicXML element's own children of one name -- <lyric> holds a <text>, and <note> a
 // <duration>, so a descendant search would read a note's lyric text as the note's own.
@@ -1927,13 +2167,10 @@ ChScore.prototype._getScoreMetadata = function (meiParsed, scoreId, lang) {
   const headings = textBlocks.filter(block => (block.type === null || block === typedTitle) && block.halign === 'center' && block.page === titlePage);
   const sizes = headings.map(block => Number.parseFloat(block.fontSize));
   const largest = Math.max(...sizes.filter(size => !Number.isNaN(size)));
-  const titleIndex = typedTitle
-    ? headings.indexOf(typedTitle)
-    : sizes.some(size => !Number.isNaN(size))
-      ? sizes.indexOf(largest)
-      : headings.findIndex(block => !block.html.includes('\n'));
-  const printedTitle = typedTitle ?? headings[titleIndex];
-  if (printedTitle && titleIndex !== -1) {
+  const guessedIndex = sizes.some(size => !Number.isNaN(size)) ? sizes.indexOf(largest) : headings.findIndex(block => !block.html.includes('\n'));
+  const titleIndex = typedTitle ? headings.indexOf(typedTitle) : guessedIndex;
+  const printedTitle = headings[titleIndex] ?? typedTitle;
+  if (titleIndex !== -1) {
     printedTitle.type = 'title';
     // Multi-line stays `null` rather than 'supertitle'/'subtitle' -- reads like a
     // lyrics/credits block, not a subheading.
@@ -2095,9 +2332,10 @@ ChScore.prototype._parseAndAnnotateMei = function (scoreId, lang) {
     for (const tempoRend of tempoElement.querySelectorAll('rend')) {
       // Add space around SMuFL glyphs (tempo note)
       if (tempoRend.getAttribute('glyph.auth') === 'smufl') {
-        tempoRend.insertAdjacentText('beforebegin', '\u00A0');
-      // Normalize whitespace around mood (example: various songs in 1985 Hymns)
-      } else if (tempoRend.getAttribute('xml:space') === 'preserve') {
+        tempoRend.insertAdjacentText('beforebegin', CH_NBSP);
+      // Normalize whitespace around mood (example: various songs in 1985 Hymns): its edges trimmed (the
+      // space beside a note glyph is the one put before the glyph above)
+      } else {
         tempoRend.removeAttribute('xml:space');
         tempoRend.textContent = tempoRend.textContent.trim();
       }
@@ -5343,12 +5581,7 @@ ChScore.prototype._updateSvg = function (svg) {
   }
 
   // Improve appearance of codas
-  for (const toCoda of svgParsed.querySelectorAll('g.tocoda')) {
-    const textElement = toCoda.querySelector('text');
-    textElement?.setAttribute('text-anchor', 'end');
-    const symbolTspan = toCoda.querySelector('tspan[font-family="Leipzig"]');
-    if (symbolTspan) symbolTspan.innerHTML = ' ' + symbolTspan.innerHTML;
-  }
+  for (const toCoda of svgParsed.querySelectorAll('g.tocoda')) toCoda.querySelector('text')?.setAttribute('text-anchor', 'end');
 
   // Improve appearance of chord symbols
   if (this._scoreData.features.hasChordSets && this._currentOptions.showChordSet) {
