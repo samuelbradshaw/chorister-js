@@ -1447,6 +1447,7 @@ ChScore.prototype._optimizeMusicXml = function (musicXml) {
         page: Number.parseInt(originalPage) || 1,
         x: numericAttribute(runs[0], 'default-x'),
         y: numericAttribute(runs[0], 'default-y'),
+        creditType: this._creditTypes[chChild(textBlock, 'credit-type')?.textContent.trim().toLowerCase()] ?? null,
       });
     }
   }
@@ -1780,7 +1781,7 @@ ChScore.prototype._getScoreMetadata = function (meiParsed, scoreId, lang) {
             x: textBlockStyle?.x ?? null,
             elementId: rend.getAttribute('xml:id'),
             group: group,
-            type: null,
+            type: textBlockStyle?.creditType ?? null,
           });
         });
       }
@@ -1899,12 +1900,16 @@ ChScore.prototype._getScoreMetadata = function (meiParsed, scoreId, lang) {
   // Classify every text block, most literal/narrow match first: capo and number
   // markings, then footnotes, then attributions, then stanzas. Nothing left
   // unmatched stays `null` (ambiguous) rather than guessing.
+  // A block whose credit names its type (resource-parser's MusicXML: title, number, stanza, ...)
+  // keeps it; the rest are classified as before.
   for (const block of textBlocks) {
-    if (isCapoBlock(block)) block.type = 'capo';
-    else if (isNumberBlock(block)) block.type = 'number';
-    else if (isFootnoteBlock(block)) block.type = 'footnote';
-    else if (looksLikeAttributions(block)) block.type = 'attribution';
-    else if (looksLikeStanza(block)) block.type = 'stanza';
+    if (!block.type) {
+      if (isCapoBlock(block)) block.type = 'capo';
+      else if (isNumberBlock(block)) block.type = 'number';
+      else if (isFootnoteBlock(block)) block.type = 'footnote';
+      else if (looksLikeAttributions(block)) block.type = 'attribution';
+      else if (looksLikeStanza(block)) block.type = 'stanza';
+    }
     // Reported, so _printedStanzaLines can leave a wrapped stanza's line endings out of where
     // the music divides
     if (block.type === 'stanza') block.wrapped = wrapped.has(block);
@@ -1915,15 +1920,20 @@ ChScore.prototype._getScoreMetadata = function (meiParsed, scoreId, lang) {
   // a supertitle/subtitle. Restricted to the title's own page, or a centered aside
   // printed at the top of a later page (e.g. "Optional verses for ...:") reads as a
   // subtitle candidate too.
-  const titlePage = Math.min(...textBlocks.map(block => block.page));
-  const headings = textBlocks.filter(block => block.type === null && block.halign === 'center' && block.page === titlePage);
+  // A title the score types itself (its <credit-type>, as Finale's exports and resource-parser's
+  // write it) is the title, and the centered blocks around it are guessed as usual.
+  const typedTitle = textBlocks.find(block => block.type === 'title');
+  const titlePage = typedTitle?.page ?? Math.min(...textBlocks.map(block => block.page));
+  const headings = textBlocks.filter(block => (block.type === null || block === typedTitle) && block.halign === 'center' && block.page === titlePage);
   const sizes = headings.map(block => Number.parseFloat(block.fontSize));
   const largest = Math.max(...sizes.filter(size => !Number.isNaN(size)));
-  const titleIndex = sizes.some(size => !Number.isNaN(size))
-    ? sizes.indexOf(largest)
-    : headings.findIndex(block => !block.html.includes('\n'));
-  const printedTitle = headings[titleIndex];
-  if (printedTitle) {
+  const titleIndex = typedTitle
+    ? headings.indexOf(typedTitle)
+    : sizes.some(size => !Number.isNaN(size))
+      ? sizes.indexOf(largest)
+      : headings.findIndex(block => !block.html.includes('\n'));
+  const printedTitle = typedTitle ?? headings[titleIndex];
+  if (printedTitle && titleIndex !== -1) {
     printedTitle.type = 'title';
     // Multi-line stays `null` rather than 'supertitle'/'subtitle' -- reads like a
     // lyrics/credits block, not a subheading.
@@ -13187,6 +13197,16 @@ ChScore.prototype._punctuationCharacter = '[^\\p{L}\\p{N}]';
 // A single printed line longer than this reads as a legal notice or performance
 // instruction, not a lyric line.
 ChScore.prototype._longLineThreshold = 70;
+
+// A MusicXML <credit-type> as a text block's type: resource-parser's own (title, supertitle,
+// subtitle, number, attribution, footnote, stanza, capo), and MusicXML's "page number". Any
+// other, or none, leaves the block to be classified from its text: engravers use MusicXML's
+// other types loosely (optional-line-test-song's "*Alternate text..." footnote is "rights").
+ChScore.prototype._creditTypes = {
+  'title': 'title', 'supertitle': 'supertitle', 'subtitle': 'subtitle',
+  'number': 'number', 'page number': 'number',
+  'attribution': 'attribution', 'footnote': 'footnote', 'stanza': 'stanza', 'capo': 'capo',
+};
 
 // How far apart two printed text blocks can sit and still count as one row (or one
 // column) when _getScoreMetadata puts them in reading order. Both are MusicXML tenths,

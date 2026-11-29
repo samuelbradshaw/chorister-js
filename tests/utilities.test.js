@@ -2120,7 +2120,7 @@ describe('_optimizeMusicXml() — credit styling', () => {
     // Keyed by the text the block will be read from, with the styling words dropped
     // from the family name now that font-style carries them
     expect(score._textBlockStyles.get('<em>Words:</em> Anon.'))
-      .toEqual({ fontFamily: 'McKay Neue ldsLat, text', fontSize: '7', halign: null, y: null, x: null, page: 1 });
+      .toEqual({ fontFamily: 'McKay Neue ldsLat, text', fontSize: '7', halign: null, y: null, x: null, page: 1, creditType: null });
   });
 
   it('should set the credit\u2019s halign aside, since Verovio reads justify instead', () => {
