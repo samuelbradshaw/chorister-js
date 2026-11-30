@@ -9426,14 +9426,23 @@ ChScore.prototype._updateExpansionElement = function (meiParsed, numVerses, hasI
   if (expansion && numVerses > 0) {
     expansionIds = expansion.getAttribute('plist').split(' ');
 
-    // Simple song with verses or verses and choruses
+    // Reset expansions for simple songs (verse, verse-chorus, or chorus-verse-chorus), if they are present. We will build them ourselves, accounting for inputs that may have changed the verse count (injected syllables, custom sectionsTemplates or partsTemplates).
+    const originalExpansionIds = expansionIds;
+    if (!hasRepeatOrJump && expansionIds.length > 1 && expansionIds.every(id => id === expansionIds[0])) {
+      expansionIds = [expansionIds[0]];
+    } else if (expansionIds.length >= 5 && expansionIds.length % 2 === 1 && expansionIds[0] !== expansionIds[1]
+        && expansionIds.every((id, i) => id === expansionIds[i % 2])) {
+      expansionIds = expansionIds.slice(0, 3);
+    }
+
+    // Simple song with verses or verses and choruses (verse; verse-chorus)
     // Examples: "The Spirit of God" (1985 Hymns), "Redeemer of Israel" (1985 Hymns)
     if (expansionIds.length === 1) {
       expansion.setAttribute('plist', Array(numVerses).fill(expansionIds[0]).join(' '));
       const sectionElement = meiParsed.querySelector(`[*|id="${expansionIds[0].substring(1)}"]`);
       sectionElement.setAttribute('type', 'verse');
 
-    // Simple song with initial chorus, then verses and choruses
+    // Simple song with initial chorus, then verses and choruses (chorus-verse-chorus)
     // Examples: "All Things Bright and Beautiful" (1989 CSB); "He Is Born, the Divine Christ Child" (HHC); "Go Tell It on the Mountain" (HHC)
     } else if (expansionIds.length === 2 || (expansionIds.length === 3 && expansionIds[0] === expansionIds[2])) {
       const firstSectionElement = meiParsed.querySelector(`[*|id="${expansionIds[0].substring(1)}"]`);
@@ -9454,6 +9463,7 @@ ChScore.prototype._updateExpansionElement = function (meiParsed, numVerses, hasI
         expansion.setAttribute('plist', [...repeatedSection, expansionIds[0]].join(' '));
       } else {
         hasComplexSections = true;
+        expansionIds = originalExpansionIds;
       }
     } else {
       hasComplexSections = true;

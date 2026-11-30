@@ -1451,6 +1451,17 @@ describe('_updateExpansionElement() — unit tests', () => {
     expect(expansionIds).toEqual(['#sec1']);
   });
 
+  it('should re-expand a section already played once per verse when nothing is drawn', () => {
+    // An unprinted D.C. with time-only plays the section three times; this score counts two verses
+    const mei = buildMei({
+      sections: [{ id: 'sec1', measures: [{ right: 'end', hasVerse: true }] }],
+      expansion: { plist: '#sec1 #sec1 #sec1' },
+    });
+    const [hasComplexSections] = score._updateExpansionElement(mei, 2, false, false);
+    expect(hasComplexSections).toBe(false);
+    expect(mei.querySelector('expansion').getAttribute('plist')).toBe('#sec1 #sec1');
+  });
+
   // ── Two-section expansion (chorus-verse-chorus) ──
   // Note: In real MEI, sections appear in DOM order (verse then chorus),
   // with the expansion plist controlling playback order. The document's
@@ -1535,6 +1546,34 @@ describe('_updateExpansionElement() — unit tests', () => {
     score._updateExpansionElement(mei, 3, false, false);
     const expansion = mei.querySelector('expansion');
     expect(expansion.getAttribute('type')).toBe('chorus-verse-chorus');
+  });
+
+  it('should re-expand an initial chorus already played once per verse', () => {
+    // time-only on a D.C. and Fine plays chorus and verse three times; this score counts two verses
+    const mei = buildMei({
+      sections: [
+        { id: 'verse', measures: [{ right: 'dbl', hasVerse: true }] },
+        { id: 'chorus', measures: [{ right: 'end', hasVerse: true }] },
+      ],
+      expansion: { plist: '#chorus #verse #chorus #verse #chorus #verse #chorus' },
+    });
+    const [hasComplexSections, hasInitialChorus] = score._updateExpansionElement(mei, 2, false, true);
+    expect([hasComplexSections, hasInitialChorus]).toEqual([false, true]);
+    expect(mei.querySelector('expansion').getAttribute('plist')).toBe('#chorus #verse #chorus #verse #chorus');
+  });
+
+  it('should keep sections taking turns as played when the barlines do not say initial chorus', () => {
+    const mei = buildMei({
+      sections: [
+        { id: 'a', measures: [{ right: 'end', hasVerse: true }] },
+        { id: 'b', measures: [{ right: 'end', hasVerse: true }] },
+      ],
+      expansion: { plist: '#a #b #a #b #a' },
+    });
+    const [hasComplexSections,, expansionIds] = score._updateExpansionElement(mei, 2, false, true);
+    expect(hasComplexSections).toBe(true);
+    expect(expansionIds).toEqual(['#a', '#b', '#a', '#b', '#a']);
+    expect(mei.querySelector('expansion').getAttribute('plist')).toBe('#a #b #a #b #a');
   });
 
   // ── Complex expansion (4+ sections) ──
