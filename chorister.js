@@ -2983,8 +2983,11 @@ ChScore.prototype._markInstructedLyricLines = function () {
     this._scoreData.instructedVerseByDir.set(dir, entersAt);
   }
 
-  for (const dir of directionsAbove) {
-    if (Number.parseInt(dir.getAttribute('staff')) <= melodyStaff) continue;
+  // Under the melody's lyrics: over a staff below it, or under the melody staff itself (as
+  // resource-parser places words between a hymn's staves)
+  const directionsUnder = [...directionsAbove.filter(dir => Number.parseInt(dir.getAttribute('staff')) > melodyStaff),
+    ...meiParsed.querySelectorAll(`dir[place="below"][staff="${melodyStaff}"]`)];
+  for (const dir of directionsUnder) {
     const text = dir.textContent.trim().replace(/\s+/g, ' ');
     if (!CH_LYRIC_INSTRUCTION.test(text)) continue;
     // A mark points at a footnote, making the line an alternate text; a number names the pass
@@ -3008,6 +3011,15 @@ ChScore.prototype._markInstructedLyricLines = function () {
     if (pass) {
       for (const verse of instructed) verse.setAttribute('ch-pass', pass);
       this._scoreData.instructedVerseByDir.set(dir, pass);
+      // Over a passage stacking fewer lines than the verses before it, the passage is a chorus and
+      // the line one pass's alternate ("Chorus after fourth verse:" in "O Thou Rock of Our Salvation")
+      const versesBefore = new Set(sungVerses.filter(verse => chordPositionOf(verse) < from).map(verse => verse.getAttribute('n')));
+      const until = Math.max(...instructed.map(chordPositionOf));
+      if (versesBefore.size > lineNumber) {
+        for (const verse of at) {
+          if (chordPositionOf(verse) <= until && !verse.getAttribute('label')) verse.setAttribute('label', 'chorus');
+        }
+      }
       continue;
     }
     const words = [];
@@ -7509,10 +7521,12 @@ ChScore.prototype._getStaffSubMeasureData = function () {
         // so fall back to whichever layer comes first
         const melodyLayer = staff.querySelector('layer[n="1"]') ?? staff.querySelector('layer');
         if (!melodyLayer) continue;
-        const melodyNotes = melodyLayer.querySelectorAll('note');
+        // (Not a note in parentheses: an alternative for one pass, a chord only as printed)
+        const melodyNotes = Array.from(melodyLayer.querySelectorAll('note')).filter(note => note.getAttribute('head.mod') !== 'paren');
         subMeasure.melodyLayerNotes += melodyNotes.length;
         for (const note of melodyNotes) {
-          if (note.parentElement?.matches('chord')) subMeasure.melodyLayerChordNotes += 1;
+          if (note.parentElement?.matches('chord')
+            && this._soundingNotes(note.parentElement).length > 1) subMeasure.melodyLayerChordNotes += 1;
         }
         const counts = this._countLowerVoiceNotes(melodyLayer, layers);
         syllablePositions += counts.syllablePositions;
@@ -7841,6 +7855,11 @@ ChScore.prototype._getPartsSegmentBoundaries = function (subMeasureData, wholeSt
       const text = dir.textContent.trim();
       if (!text || text === '⌜' || text === '⌝') continue;
       if (CH_CHORD_SYMBOL.test(text) || CH_FALSE_POSITIVE.test(text)) continue;
+      // Nor words starting lowercase, read along with the music: a pronunciation line under the
+      // words ("(frer li-sher guh-burts-tahk)"), "dolce". Nor a number: which pass, octave or beat
+      // ("2nd time", "(4th verse)", "8va bassa", "2박으로 지휘"). Who sings is named capitalized
+      // ("Unison", "Duet", "Women"); a script without case still counts
+      if (/^[(\[]?[\p{Ll}\d]/u.test(text)) continue;
 
       // Against the sub-measure it is written in, since a @tstamp counts from there
       const chordPosition = indexedChordPosition(
@@ -8128,13 +8147,19 @@ ChScore.prototype._restAttributesFor = function (wholeNotes) {
 // How often each number of voices sounds together across one staff of one measure,
 // as a tally keyed by that number. Kept per measure so a range of them can be totalled
 // without going back to the engraving — see _getStaffSubMeasureData.
+// An event's notes that sound as a part: not one printed in parentheses, an alternative for one
+// pass or an optional note ("2nd time" under a chord), which leaves its line one part
+ChScore.prototype._soundingNotes = function (event) {
+  const notes = event.matches('note') ? [event] : event.matches('chord') ? Array.from(event.querySelectorAll('note')) : [];
+  return notes.filter(note => note.getAttribute('head.mod') !== 'paren');
+}
+
 ChScore.prototype._countMeasureVoices = function (layers, counts = {}) {
   const spans = [];
   for (const layer of layers) {
     let time = 0;
     for (const event of this._layerEvents(layer)) {
-      const notes = event.matches('chord') ? event.querySelectorAll('note').length
-                  : event.matches('note') ? 1 : 0;
+      const notes = this._soundingNotes(event).length;
       const duration = Number.parseInt(event.getAttribute('dur.ppq') ?? '0') || 0;
       if (notes > 0) spans.push({ start: time, end: time + duration, notes });
       time += duration;

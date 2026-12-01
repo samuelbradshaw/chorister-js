@@ -2020,6 +2020,69 @@ describe('a descant marked with the verse it joins in on', () => {
     expect(entersAtFor('Optional obbligato')).toEqual([]);
   });
 
+  describe('a chorus line named for one pass', () => {
+    /** Four verses, then a passage of `rows` lines with an instruction under the melody staff over it. */
+    const chorusWith = (rows, dir = '<dir place="above" staff="2" ch-chord-position="1">Chorus after fourth verse:</dir>') => new DOMParser().parseFromString(
+      `<music><body><mdiv><score><section><measure>
+         <staff n="1"><layer>
+           <note ch-melody="" ch-chord-position="0">${[1, 2, 3, 4].map(n => `<verse n="${n}"><syl>v${n}</syl></verse>`).join('')}</note>
+           <note ch-melody="" ch-chord-position="1">${rows.map(n => `<verse n="${n}"><syl>c${n}</syl></verse>`).join('')}</note>
+         </layer></staff>
+         <staff n="2"><layer><note ch-chord-position="1"/></layer></staff>
+         ${dir}
+       </measure></section></score></mdiv></body></music>`, 'text/xml');
+    const labels = (rows, dir) => {
+      const meiParsed = chorusWith(rows, dir);
+      score._scoreData = { meiParsed, scoreMetadata: { lang: 'en', textBlocks: [] } };
+      score._markInstructedLyricLines();
+      return [...meiParsed.querySelectorAll('verse')].map(verse =>
+        [verse.textContent, verse.getAttribute('label'), verse.getAttribute('ch-pass')]);
+    };
+
+    it('should label a passage stacking fewer lines than the verses a chorus, its last line the pass\'s alternate', () => {
+      // "O Thou Rock of Our Salvation": two chorus texts after four verses, the second sung after verse 4
+      expect(labels([1, 2]).slice(4)).toEqual([['c1', 'chorus', null], ['c2', 'chorus', '4']]);
+      expect(labels([1, 2]).slice(0, 4).every(([, label]) => label === null)).toBe(true);
+    });
+
+    it('should read one placed under the melody staff, as resource-parser places words between a hymn\'s staves', () => {
+      const under = '<dir place="below" staff="1" ch-chord-position="1">(4th verse)</dir>';
+      expect(labels([1, 2], under).slice(4)).toEqual([['c1', 'chorus', null], ['c2', 'chorus', '4']]);
+    });
+
+    it('should leave a passage stacking as many lines as the verses unlabelled', () => {
+      expect(labels([1, 2, 3, 4]).slice(4).map(([, label]) => label)).toEqual([null, null, null, null]);
+    });
+  });
+
+  describe('parts read past printed asides', () => {
+    const parse = xml => new DOMParser().parseFromString(xml, 'text/xml');
+
+    it('should count a chord with a note in parentheses as one part sounding', () => {
+      // "Mother, Tell Me the Story": a "2nd time" alternative under the melody, its notehead in parentheses
+      const layer = parse(`<layer>
+        <chord dur.ppq="4"><note/><note head.mod="paren"/></chord>
+        <chord dur.ppq="4"><note/><note/></chord>
+      </layer>`).documentElement;
+      expect(score._countMeasureVoices([layer], {})).toEqual({ 1: 1, 2: 1 });
+    });
+
+    it('should open a parts section only at words naming who sings', () => {
+      // A pronunciation line ("(frer", "too-lay") or a pass ("2nd time") isn't a change of voicing
+      const texts = ['(frer', 'too-lay', '2nd time', 'Duet', '제창'];
+      const music = parse(`<music><body><mdiv><score><section>${Array.from({ length: 30 }, (_, k) => {
+        const text = k % 5 === 0 && k ? texts[k / 5 - 1] : null;
+        return `<measure xml:id="m${k}"><staff n="1"><layer><note xml:id="n${k}"/></layer></staff>${
+          text ? `<dir place="below" startid="#n${k}">${text}</dir>` : ''}</measure>`;
+      }).join('')}</section></score></mdiv></body></music>`);
+      const subMeasures = [...music.querySelectorAll('measure')].map(measure => [measure]);
+      const byElementId = Object.fromEntries(subMeasures.map((_, k) => [`n${k}`, k]));
+      score._scoreData = { subMeasuresById: {} };
+      const found = score._getPartsSegmentBoundaries({ subMeasures }, [], { byElementId, qstamps: [] });
+      expect(found.map(boundary => boundary.atSubMeasure)).toEqual([0, 20, 25]);
+    });
+  });
+
   describe('_stavesPlayingIn()', () => {
     beforeAll(() => {
       score._scoreData = {
