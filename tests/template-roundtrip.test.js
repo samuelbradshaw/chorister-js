@@ -15,7 +15,7 @@
  * parts and sections set (IIW), and melody with chords (TLL).
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import './setup.js';
 import { initChScore, setupStandardHooks, buildFixedMock } from './helpers.js';
 import {
@@ -196,6 +196,44 @@ describe('parts and sections round-trip through their templates', { timeout: 600
           .toEqual(asChordPositions(derived.lyricLinesTemplate));
       });
 
+      it('should break the same lines from a function returning its own template', async () => {
+        if (!derived.lyricLinesTemplate) return;
+        const calls = [];
+        const score = await load(content, {
+          lyricLinesTemplate: (stanzas) => { calls.push(stanzas); return derived.chordPositionTemplate; },
+        });
+        expect(calls).toHaveLength(1);
+        expect(score.getLyrics()).toBe(derived.lyricsText);
+        expect(score._scoreData.templates.lyricLinesTemplateInput).toBe(derived.chordPositionTemplate);
+      });
+
+      it('should hand a template function each stanza with its words and positions', async () => {
+        let given = null;
+        await load(content, { lyricLinesTemplate: (stanzas) => { given = stanzas; return null; } });
+        expect(given.length).toBeGreaterThan(0);
+        for (const stanza of given) {
+          expect(Object.keys(stanza).sort()).toEqual(['lyricLineId', 'type', 'words']);
+          expect(stanza.words.length).toBeGreaterThan(0);
+          for (const word of stanza.words) {
+            expect(word.text).toEqual(expect.any(String));
+            expect(Number.isInteger(word.chordPosition)).toBe(true);
+          }
+        }
+      });
+
+      it('should work out the lines as usual when a template function answers nothing or fails', async () => {
+        const empty = await load(content, { lyricLinesTemplate: () => null });
+        expect(empty.getLyrics()).toBe(derived.lyricsText);
+        expect(empty._scoreData.templates.lyricLinesTemplateInput).toBeNull();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          const failing = await load(content, { lyricLinesTemplate: () => { throw new Error('no model'); } });
+          expect(failing.getLyrics()).toBe(derived.lyricsText);
+        } finally {
+          warn.mockRestore();
+        }
+      });
+
       it('should rebuild the same parts from the measure+beat form of its template', async () => {
         const score = await load(content, { partsTemplate: derived.partsTemplateMeasureBeat });
         expect(shapeParts(score._scoreData.parts)).toEqual(derived.partsShape);
@@ -296,4 +334,44 @@ describe('parts and sections round-trip through their templates', { timeout: 600
       });
     });
   }
+});
+
+describe('optional line breaks (<wbr>) round-trip through the lyric lines template', { timeout: 60000 }, () => {
+  afterAll(() => { ChScore.prototype._drawScore = origDrawScore; });
+
+  it('should read a `?` position as an optional break', async () => {
+    const score = await load(sampleMusicXmlTLL);
+    const entries = score._parseLyricLinesTemplate('2@1; 3@1?; 4@1?[1.2]');
+    expect(entries.map(entry => entry.optional)).toEqual([false, true, true]);
+    expect(entries[2].lyricLineIds).toEqual(['1.2']);
+    expect(score._writeLyricLinesTemplate(entries, 'measure-beat')).toBe('2@1; 3@1?; 4@1?[1.2]');
+  });
+
+  it('should write lyrics given with a <wbr> as a `?` position, and a `?` position as <wbr>', async () => {
+    const derived = await load(sampleMusicXmlTLL);
+    const lyrics = derived.getLyrics();
+    // One line break made optional: the line joins the next, divided by a <wbr>
+    const lines = lyrics.split('\n');
+    const isWords = (line) => Boolean(line) && !line.startsWith('[');
+    const at = lines.findIndex((line, i) => i > 0 && isWords(line) && isWords(lines[i - 1]));
+    expect(at).toBeGreaterThan(0);
+    const withOptional = [...lines.slice(0, at - 1), `${lines[at - 1]} <wbr>${lines[at]}`, ...lines.slice(at + 1)]
+      .join('\n');
+
+    // The lyrics given: the break comes back as an optional position, the rest unchanged
+    const given = await load(sampleMusicXmlTLL, { lyricsText: withOptional });
+    const template = given._scoreData.templates.lyricLinesTemplateMb;
+    expect(template).toMatch(/\?/);
+    expect(given.getLyrics()).toBe(withOptional);
+    const plain = (entries) => entries.map(entry => `${entry.chordPosition}${entry.optional ? '?' : ''}`);
+    const original = plain(derived._parseLyricLinesTemplate(derived._scoreData.templates.lyricLinesTemplateMb));
+    const optional = plain(given._parseLyricLinesTemplate(template)).filter(entry => entry.endsWith('?'));
+    expect(optional).toHaveLength(1);
+    expect(original).toContain(optional[0].slice(0, -1));
+
+    // The template given: the same lyrics, <wbr> and all, and the same template reported back
+    const applied = await load(sampleMusicXmlTLL, { lyricLinesTemplate: template });
+    expect(applied.getLyrics()).toBe(withOptional);
+    expect(applied._scoreData.templates.lyricLinesTemplateMb).toBe(template);
+  });
 });

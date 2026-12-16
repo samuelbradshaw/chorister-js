@@ -440,7 +440,7 @@ describe('_lyricLineBreaksForRun', () => {
   it('takes the breaks the template asks for', () => {
     const syllables = syllablesFrom(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
     const { score, run } = runWith(syllables, '3; 6');
-    expect(score._lyricLineBreaksForRun(run)).toEqual([3, 6]);
+    expect(score._lyricLineBreaksForRun(run)?.breaks).toEqual([3, 6]);
   });
 
   it('leaves a position another stanza sings to that stanza', () => {
@@ -452,7 +452,7 @@ describe('_lyricLineBreaksForRun', () => {
     const sung = new Set([...mine, ...theirs].map(syllable => syllable.chordPositions[0]));
     const { score, run } = runWith(mine, '4; 5');
     // 4 is its own, 5 is the other line's -- and the run keeps the one it can place
-    expect(score._lyricLineBreaksForRun(run, sung)).toEqual([2]);
+    expect(score._lyricLineBreaksForRun(run, sung)?.breaks).toEqual([2]);
   });
 
   it('falls back where a position inside its span is sung by nothing at all', () => {
@@ -478,7 +478,7 @@ describe('_lyricLineBreaksForRun', () => {
     const syllables = first.concat(second);
     const sung = new Set(syllables.map(syllable => syllable.chordPositions[0]));
     const { score, run } = runWith(syllables, '4[1.2]');
-    expect(score._lyricLineBreaksForRun(run, sung)).toEqual([4]);
+    expect(score._lyricLineBreaksForRun(run, sung)?.breaks).toEqual([4]);
   });
 
   it('leaves a break addressed to a line the run does not sing alone', () => {
@@ -627,5 +627,42 @@ describe('_wordBuilder line breaks', () => {
     builder.breakLine();
     builder.add('der', 't', false, false);
     expect(builder.text()).toBe('one wonder');
+  });
+
+  it('closes up or spaces a dash as the language prints it, within a line only', () => {
+    const build = (lang) => {
+      const score = fakeScore(4);
+      score._scoreData.scoreMetadata = { lang };
+      const builder = score._wordBuilder();
+      for (const word of ['grace—', 'how', 'sin—']) builder.add(word, 's', false, false);
+      builder.breakLine();
+      builder.add('oh,', 's', false, false);
+      return builder.text();
+    };
+    expect(build('en')).toBe('grace—how sin—\noh,');
+    expect(build('de')).toBe('grace — how sin —\noh,');
+    expect(build('es')).toBe('grace— how sin—\noh,');
+  });
+
+  it('keeps a <wbr> after a closed-up dash', () => {
+    const score = fakeScore(4);
+    score._scoreData.scoreMetadata = { lang: 'en' };
+    const builder = score._wordBuilder();
+    builder.add('truth—', 's', false, false);
+    builder.addWordBreak();
+    builder.add('and', 's', false, false);
+    expect(builder.text()).toBe('truth—<wbr>and');
+  });
+
+  it('prints Japanese words without spaces, but an ideographic one where the line may divide', () => {
+    const score = fakeScore(4);
+    score._scoreData.scoreMetadata = { lang: 'ja' };
+    const builder = score._wordBuilder();
+    for (const word of ['い', 'の', 'り']) builder.add(word, 's', false, false);
+    builder.addWordBreak();
+    builder.add('と', 's', false, false);
+    builder.breakLine();
+    builder.add('あ', 's', false, false);
+    expect(builder.text()).toBe('いのり　<wbr>と\nあ');
   });
 });

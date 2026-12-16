@@ -168,7 +168,7 @@ Most of these methods will only work after the score is loaded.
 Input data is provided to Chorister.js when loading the score (see “Methods”). The `inputData` object has the following properties:
 
 - **scoreId** – Unique identifier for the score. Optional.
-- **lang** – BCP 47 language code. Used for localized lookups when categorizing text blocks, detecting inline instructions, and hyphenating extracted lyrics. Optional.
+- **lang** – BCP 47 language code. Used for localized lookups when categorizing text blocks, detecting inline instructions, and formatting extracted lyrics. Optional.
 - **scoreUrl** – URL where the score can be fetched. Either `scoreUrl` or `scoreContent` is required.
 - **scoreContent** – Score content as a string. Either `scoreUrl` or `scoreContent` is required.
 - **midiUrl** – URL where a corresponding MIDI file can be fetched. Optional.
@@ -182,7 +182,7 @@ Input data is provided to Chorister.js when loading the score (see “Methods”
 - **chordSets** – Chord sets object (more details below). Optional.
 - **fermatas** – Fermatas object (more details below). Optional.
 - **injectedSyllables** – Syllables to be added to the sheet music (more details below). Optional.
-- **lyricLinesTemplate** – Lyric lines template string (more details below). Optional.
+- **lyricLinesTemplate** – Lyric lines template string, or a function that returns one (more details below). Optional.
 - **hyphenatedWords** – Array of hyphenated words for lyric extraction (more details below). Optional.
 
 `scoreUrl`, `midiUrl`, and `lyricsUrl` may be subject to [CORS restrictions](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS) depending on where the files are hosted.
@@ -498,8 +498,18 @@ When Chorister.js extracts lyrics from the score, it decides where each line of 
 - `11; 19; 29` – Every verse starts a new line at chord positions 11, 19, and 29.
 - `4@3; 7@3; 11@3` – The same line breaks, written as measure-beat positions.
 - `4@3; 7@3; 9@1[1.2]; 11@3` – Like the previous template, but verse 2 (lyric line `1.2`) also breaks at measure 9, beat 1.
+- `4@3; 6@1?; 7@3; 11@3` – `?` indicates an optional line break, which is written as `<wbr>` in formatted lyrics.
 
-A line break that would fall in the middle of a word moves to the start of that word. If a verse can’t follow the template, its line breaks are worked out automatically instead. Lyric lines templates are only used when lyrics are extracted from the score. Provided lyrics keep their own line breaks.
+A line break that would fall in the middle of a word moves to the start of that word. If a verse can’t follow the template, its line breaks are worked out automatically instead. Lyric lines templates are only used when lyrics are extracted from the score. Provided lyrics keep their own line breaks. A `<wbr>` in provided lyrics is an optional break, and is reported in the lyric lines template with a `?`.
+
+The template can also be a function, for line breaks chosen by something outside Chorister.js, such as an AI model. Chorister.js calls it once, after it has divided the lyrics into stanzas and before it breaks them into lines, and uses the template string it returns. The function receives the stanzas in the order they’re sung, each as `{ lyricLineId, type, words }`: `type` is `'chorus'` or another stanza type where known (otherwise `null`), and each word is `{ text, chordPosition }`.
+
+```javascript
+lyricLinesTemplate: (stanzas) => stanzas
+  .flatMap(stanza => stanza.words.filter((word, index) => index > 0 && /^[A-Z]/.test(word.text))
+    .map(word => `${word.chordPosition}[${stanza.lyricLineId}]`))
+  .join('; '),
+```
 </details>
 
 <details>

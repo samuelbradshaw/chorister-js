@@ -1408,9 +1408,13 @@ ChScore.prototype._optimizeMusicXml = function (musicXml) {
     // MusicXML attribute some engravers (Finale) set to override Verovio's own
     // derivation from `justify`; and printed position survives nowhere in the MEI, but
     // is what _getScoreMetadata puts the blocks back in reading order by. Keyed by the
-    // text the block will be read from, since that's all the two sides share.
+    // text the block will be read from, since that's all the two sides share. Credits
+    // with the same text (a title repeated as a later page's header) each keep their
+    // own entry, in document order.
     const setStyle = (run, position) => {
-      this._textBlockStyles.set(this._cleanBlockWhitespace(run.textContent), {
+      const key = this._cleanBlockWhitespace(run.textContent);
+      if (!this._textBlockStyles.has(key)) this._textBlockStyles.set(key, []);
+      this._textBlockStyles.get(key).push({
         fontFamily: this._fontFamilyWithoutStyling(run.getAttribute('font-family')),
         fontSize: run.getAttribute('font-size') || null,
         halign: run.getAttribute('halign') ?? run.getAttribute('justify'),
@@ -1984,6 +1988,8 @@ ChScore.prototype._getScoreMetadata = function (meiParsed, scoreId, lang) {
   // Pieces split from the same <rend> (the same original credit) share a group, so a
   // stanza-classified piece can pull its siblings along later (see groupsWithVerseMarker).
   let groupCounter = 0;
+  // Same-text credits are matched to their styles in order of appearance
+  const styleUses = new Map();
   const getTextBlocks = (containerName) => {
     const blocks = [];
     for (const container of meiParsed.querySelectorAll(containerName)) {
@@ -2008,7 +2014,10 @@ ChScore.prototype._getScoreMetadata = function (meiParsed, scoreId, lang) {
           const balanced = open.map(tag => `<${tag}>`).join('') + htmlPiece
             + [...unclosed].reverse().map(tag => `</${tag}>`).join('');
           open = unclosed;
-          const textBlockStyle = this._textBlockStyles?.get(htmlPiece);
+          const styles = this._textBlockStyles?.get(htmlPiece);
+          const use = styleUses.get(htmlPiece) ?? 0;
+          styleUses.set(htmlPiece, use + 1);
+          const textBlockStyle = styles?.[Math.min(use, styles.length - 1)];
           blocks.push({
             html: balanced,
             text: textPiece.replace(this._patterns.stylingMarkup, ''),
@@ -8426,7 +8435,8 @@ ChScore.prototype._reportTemplates = function () {
     sectionsTemplateInput: supplied.sections,
     sectionsTemplateCp: this._convertSectionsToTemplate(this._scoreData.sections, cp) + forced,
     sectionsTemplateMb: this._convertSectionsToTemplate(this._scoreData.sections, mb) + forced,
-    lyricLinesTemplateInput: supplied.lyricLines,
+    // A function never asked (lyrics were provided) has no template to report
+    lyricLinesTemplateInput: typeof supplied.lyricLines === 'function' ? null : supplied.lyricLines,
     lyricLinesTemplateCp: this._convertLyricLinesToTemplate(this._scoreData.lyricLineBreaks, cp),
     lyricLinesTemplateMb: this._convertLyricLinesToTemplate(this._scoreData.lyricLineBreaks, mb),
   };
@@ -10695,6 +10705,11 @@ ChScore.prototype._alignSyllablesToLyrics = function (expandedLyrics, syllables,
     return '';
   });
 
+  // Where an optional break (<wbr>) lets a line divide: the word after it, recorded the way a
+  // line start is. The tag stays in the text, which matching skips like any other.
+  const optionalStartOffsets = [...expandedLyrics.matchAll(/<wbr\s*\/?>/gi)]
+    .map(match => match.index + match[0].length);
+
   const { normText, posMap } = this._normalizeLyricsForMatching(expandedLyrics);
   let pos = 0;
   const insertions = [];
@@ -10716,8 +10731,10 @@ ChScore.prototype._alignSyllablesToLyrics = function (expandedLyrics, syllables,
     if (expandedLyrics[at + 1] !== '\n' && expandedLyrics[at - 1] !== '\n') lineStartOffsets.push(at + 1);
   }
   let nextLineStart = 0;
+  let nextOptionalStart = 0;
   const breakers = new Map();
   const singers = new Map();
+  const optionalBreakers = new Map();
 
   // Memoized: a song repeats its syllables across verses, and the fold is the same
   // document-scale normalizer either way (see _addPrintedLineBonus, which caches too).
@@ -10823,6 +10840,14 @@ ChScore.prototype._alignSyllablesToLyrics = function (expandedLyrics, syllables,
           this._addToSetMap(breakers, chordPosition, lyricLineId);
         }
       }
+      while (nextOptionalStart < optionalStartOffsets.length
+        && optionalStartOffsets[nextOptionalStart] <= originalPos) {
+        nextOptionalStart++;
+        if (chordPosition == null) continue;
+        for (const lyricLineId of syllable.lyricLineIds ?? ['']) {
+          this._addToSetMap(optionalBreakers, chordPosition, lyricLineId);
+        }
+      }
 
       insertions.push([originalPos, this._syllableMarker(syllable)]);
       claimForCurrentStanza(syllable);
@@ -10836,7 +10861,9 @@ ChScore.prototype._alignSyllablesToLyrics = function (expandedLyrics, syllables,
     if (!matched) claimForCurrentStanza(syllable);
   }
 
-  if (this._scoreData) this._scoreData.lyricLineBreaks = { breakers: breakers, singers: singers };
+  if (this._scoreData) {
+    this._scoreData.lyricLineBreaks = { breakers: breakers, singers: singers, optional: optionalBreakers };
+  }
 
   for (const stanza of stanzas) {
     stanza.expandedChordPositions = [stanza.expandedChordPositions[0], stanza.expandedChordPositions.at(-1) + 1];
@@ -11629,6 +11656,7 @@ ChScore.prototype._getLyricsFromSyllables = function (syllables) {
   // exist. A caller's lyricLinesTemplate speaks here and not on that walk -- it says where a
   // stanza's lines divide, not where the stanzas are, and the passes between the two walks
   // read phrase starts to decide what is one stanza.
+  this._resolveLyricLinesTemplateFunction(runs);
   const finalPhraseStarts = this._getPhraseStartsByStaff(syllables, runs, { applyTemplate: true });
 
   // Where the lines broke, for the template reported once the stanzas settle. Taken from
@@ -11646,7 +11674,9 @@ ChScore.prototype._getLyricsFromSyllables = function (syllables) {
   for (const [lyricLineId, asked] of finalPhraseStarts.askedByLine) {
     for (const chordPosition of asked) this._addToSetMap(breakers, chordPosition, lyricLineId);
   }
-  this._scoreData.lyricLineBreaks = { breakers: breakers, singers: singers };
+  // Filled as the words are built below, where a template's optional breaks are written
+  const optionalBreakers = new Map();
+  this._scoreData.lyricLineBreaks = { breakers: breakers, singers: singers, optional: optionalBreakers };
 
   // Pickups join the verse they lead into before the words are built, so a word split across
   // the two ("A-" in a first ending, "quí" after the repeat) is one word. Where they join is
@@ -11659,8 +11689,12 @@ ChScore.prototype._getLyricsFromSyllables = function (syllables) {
   let current = null;
   let builder = null;
   let runPhraseStarts = null;
+  let runOptionalBreaks = null;
   for (const run of stanzaRuns) for (const [index, syllable] of run.syllables.entries()) {
-    if (index === 0) runPhraseStarts = this._alignPhraseStartsToRun(finalPhraseStarts, run);
+    if (index === 0) {
+      runPhraseStarts = this._alignPhraseStartsToRun(finalPhraseStarts, run);
+      runOptionalBreaks = finalPhraseStarts.optionalByLine.get(run.lyricLineId ?? '') ?? new Set();
+    }
     const chordPosition = syllable.chordPositions[0];
     const label = syllable.label ?? null;
 
@@ -11673,6 +11707,10 @@ ChScore.prototype._getLyricsFromSyllables = function (syllables) {
       built.push({ stanza: current, builder: builder });
     } else if (runPhraseStarts.has(chordPosition) && !pickupJoins.has(syllable)) {
       builder.breakLine();
+    } else if (runOptionalBreaks.has(chordPosition) && this._syllableStartsWord(syllable)) {
+      // A template's optional break: the word before it may end the line (<wbr>)
+      builder.addWordBreak();
+      this._addToSetMap(optionalBreakers, chordPosition, run.lyricLineId ?? '');
     }
 
     // The lyric elements this stanza's words were read off. Kept so the section paired
@@ -12690,6 +12728,8 @@ ChScore.prototype._injectedBreaksForRun = function (run) {
 //   "4@1; 8@1; 12@3.5"    measure and beat -- portable, and what survives a different
 //                         engraving of the same song, which is the point of storing one
 //   "4@1; 8@1[1.2]"       a break only some of the verses sung there take
+//   "4@1; 6@3?; 8@1"      an optional break (`?`): the line may divide there but needn't,
+//                         written into the lyrics as <wbr> before the word
 //
 // The beat is MEI's @tstamp, counting from 1 within the time signature, and runs on through a
 // measure written in more than one <measure>, so how the measure was written is invisible to a
@@ -12714,15 +12754,19 @@ ChScore.prototype._addToSetMap = function (map, key, value) {
 // unqualified and portable.
 ChScore.prototype._lyricLineBreakEntries = function (lyricLineBreaks) {
   if (!lyricLineBreaks) return null;
-  const { breakers, singers } = lyricLineBreaks;
-  return [...breakers.keys()].sort((a, b) => a - b).map(chordPosition => {
-    const broke = breakers.get(chordPosition);
-    const sang = singers.get(chordPosition) ?? broke;
-    const allAgree = [...sang].every(lyricLineId => broke.has(lyricLineId));
-    return {
+  const { breakers, singers, optional } = lyricLineBreaks;
+  const positions = [...new Set([...breakers.keys(), ...optional.keys()])].sort((a, b) => a - b);
+  // A position can be a break for some lines and an optional one for others: two entries
+  return positions.flatMap(chordPosition => {
+    const broke = breakers.get(chordPosition) ?? new Set();
+    const mayBreak = new Set([...(optional.get(chordPosition) ?? [])].filter(id => !broke.has(id)));
+    const sang = singers.get(chordPosition) ?? new Set([...broke, ...mayBreak]);
+    return [[broke, false], [mayBreak, true]].filter(([ids]) => ids.size).map(([ids, isOptional]) => ({
       chordPosition: chordPosition,
-      lyricLineIds: allAgree ? null : [...broke].sort(),
-    };
+      // Unqualified where every line sung here takes it (as a break, or as one or the other)
+      lyricLineIds: [...sang].every(id => ids.has(id) || (isOptional && broke.has(id))) ? null : [...ids].sort(),
+      optional: isOptional,
+    }));
   });
 }
 
@@ -12731,7 +12775,7 @@ ChScore.prototype._lyricLineBreakEntries = function (lyricLineBreaks) {
 ChScore.prototype._writeLyricLinesTemplate = function (entries, form = 'measure-beat') {
   if (!entries || entries.length === 0) return null;
   return entries.map(entry => {
-    const text = this._writeTemplatePosition(entry.chordPosition, form);
+    const text = this._writeTemplatePosition(entry.chordPosition, form) + (entry.optional ? '?' : '');
     return entry.lyricLineIds ? `${text}[${entry.lyricLineIds.join(',')}]` : text;
   }).join('; ');
 }
@@ -12757,9 +12801,9 @@ ChScore.prototype._parseLyricLinesTemplate = function (lyricLinesTemplate) {
   // another engraving, so the whole of it is ignored (null), as if none had been given
   let entries = [];
   for (const entry of lyricLinesTemplate.split(';')) {
-    const match = entry.trim().match(/^([^[\]]+?)(?:\[([^\]]*)\])?$/);
+    const match = entry.trim().match(/^([^[\]?]+?)\s*(\?)?(?:\[([^\]]*)\])?$/);
     if (!match) continue;
-    const [, position, lyricLineIdsStr] = match;
+    const [, position, optional, lyricLineIdsStr] = match;
     const lyricLineIds = lyricLineIdsStr ? lyricLineIdsStr.split(',').map(id => id.trim()) : null;
     const chordPosition = this._resolveTemplatePosition(position, this._scoreData.numChordPositions);
     if (chordPosition === null) {
@@ -12767,7 +12811,7 @@ ChScore.prototype._parseLyricLinesTemplate = function (lyricLinesTemplate) {
       entries = null;
       break;
     }
-    entries.push({ chordPosition: chordPosition, lyricLineIds: lyricLineIds });
+    entries.push({ chordPosition: chordPosition, lyricLineIds: lyricLineIds, optional: Boolean(optional) });
   }
   entries?.sort((a, b) => a.chordPosition - b.chordPosition);
 
@@ -12777,8 +12821,46 @@ ChScore.prototype._parseLyricLinesTemplate = function (lyricLinesTemplate) {
   return entries;
 }
 
-// A supplied template resolved to this run's own syllables, as break indices, or null to
-// leave the run to whatever would have decided it. Guarded like _printedBreaksForRun: a
+// A lyricLinesTemplate given as a function is asked once, with the stanzas as they settled, and
+// its answer is then the template. It gets each stanza in sung order: its lyric line, its type
+// where known, and its words, each with the chord position it starts on. A function that
+// fails or answers nothing leaves the lines to be worked out as usual.
+ChScore.prototype._resolveLyricLinesTemplateFunction = function (runs) {
+  const template = this._suppliedTemplates.lyricLines;
+  if (typeof template !== 'function') return;
+  const stanzas = runs.map(run => {
+    const words = [];
+    for (const [index, syllable] of run.syllables.entries()) {
+      // A note carrying two words ("cia y" in an elision) keeps them apart, as one entry:
+      // a line can only start where a note does
+      const syls = syllable.syls ?? [];
+      const text = syls.length
+        ? syls.map((syl, at) => (at > 0 && !['m', 't'].includes(syl.wordpos) ? ' ' : '') + syl.text).join('')
+        : (syllable.text ?? '');
+      if (index === 0 || this._syllableStartsWord(syllable)) {
+        words.push({ text: text, chordPosition: syllable.chordPositions[0] });
+      } else {
+        words[words.length - 1].text += text;
+      }
+    }
+    return {
+      lyricLineId: run.lyricLineId ?? null,
+      type: run.type ?? (run.isChorus ? 'chorus' : null),
+      words: words,
+    };
+  });
+  let answer = null;
+  try {
+    answer = template(stanzas);
+  } catch (error) {
+    console.warn(`Ignoring lyric lines template function: ${error?.message ?? error}`);
+  }
+  this._suppliedTemplates.lyricLines = typeof answer === 'string' && answer.trim() ? answer : null;
+}
+
+// A supplied template resolved to this run's own syllables: { breaks, optional }, the break
+// indices (null for none) and the chord positions of its optional breaks, or null to leave
+// the run to whatever would have decided it. Guarded like _printedBreaksForRun: a
 // break must land on a syllable that opens a word, and a stanza whose positions can't all be
 // placed falls back rather than half-applying. The list is song-wide, so only positions
 // inside this run's span and addressed to a lyric line it sings are its business.
@@ -12792,10 +12874,11 @@ ChScore.prototype._lyricLineBreaksForRun = function (run, sungChordPositions = n
   for (const syllable of run.syllables) {
     for (const id of syllable.lyricLineIds ?? []) lyricLineIds.add(id);
   }
-  const wanted = new Set(entries
-    .filter(entry => !entry.lyricLineIds || entry.lyricLineIds.some(id => lyricLineIds.has(id)))
-    .map(entry => entry.chordPosition));
-  if (wanted.size === 0) return null;
+  const addressed = entries
+    .filter(entry => !entry.lyricLineIds || entry.lyricLineIds.some(id => lyricLineIds.has(id)));
+  const wanted = new Set(addressed.filter(entry => !entry.optional).map(entry => entry.chordPosition));
+  const optional = new Set(addressed.filter(entry => entry.optional).map(entry => entry.chordPosition));
+  if (wanted.size === 0 && optional.size === 0) return null;
 
   // Walked by syllable rather than looked up by chord position, because a run sings through
   // a repeat: a chorus written once and played twice comes past the same positions again,
@@ -12827,7 +12910,7 @@ ChScore.prototype._lyricLineBreaksForRun = function (run, sungChordPositions = n
     if (sungChordPositions?.has(chordPosition)) continue;
     return null;
   }
-  return breaks.length > 0 ? breaks : null;
+  return { breaks: breaks.length > 0 ? breaks : null, optional: optional };
 }
 
 ChScore.prototype._addPrintedLineBonus = function (scores, runs) {
@@ -12896,6 +12979,7 @@ ChScore.prototype._getPhraseStartsByStaff = function (syllables, runs = null,
   const askedByLine = new Map();
   const templatedByLine = new Map();
   const injectedWholeLines = new Set();
+  const optionalByLine = new Map();
   const scoresByLine = new Map();
   const openInAllLines = new Map();
   let breakCost = this._weights().breakCost;
@@ -12912,6 +12996,7 @@ ChScore.prototype._getPhraseStartsByStaff = function (syllables, runs = null,
       templatedByLine.set(lyricLineId, templated);
     }
     for (const lyricLineId of segmented.injectedWholeLines) injectedWholeLines.add(lyricLineId);
+    for (const [lyricLineId, optional] of segmented.optionalByLine) optionalByLine.set(lyricLineId, optional);
     for (const [lyricLineId, lineScores] of segmented.scoresByLine) {
       scoresByLine.set(lyricLineId, lineScores);
     }
@@ -12921,7 +13006,7 @@ ChScore.prototype._getPhraseStartsByStaff = function (syllables, runs = null,
   }
   return { byLine: byLine, askedByLine: askedByLine, openInAllLines: openInAllLines,
     templatedByLine: templatedByLine, injectedWholeLines: injectedWholeLines,
-    scoresByLine: scoresByLine, breakCost: breakCost };
+    optionalByLine: optionalByLine, scoresByLine: scoresByLine, breakCost: breakCost };
 }
 
 // The staff's phrase starts, moved onto syllables this stanza can actually break at.
@@ -12947,6 +13032,7 @@ ChScore.prototype._alignPhraseStartsToRun = function (phraseStarts, run) {
   const templated = phraseStarts.templatedByLine?.get(run.lyricLineId ?? '') ?? null;
   // A stanza injected whole, with its own line ends, takes those and none offered by others
   const injectedWhole = phraseStarts.injectedWholeLines?.has(run.lyricLineId ?? '') ?? false;
+  const optionalBreaks = phraseStarts.optionalByLine?.get(run.lyricLineId ?? '') ?? null;
 
   const chosen = [];
   for (const [index, syllable] of run.syllables.entries()) {
@@ -12957,8 +13043,11 @@ ChScore.prototype._alignPhraseStartsToRun = function (phraseStarts, run) {
     // ends its first verse's line two syllables after its second's, which left "me" alone
     // on a line. Only where this verse is silent -- any real signal of its own and it keeps
     // the break, which is what verses reinforcing each other means.
+    // A template marking an optional break here for this verse says it needn't break, so
+    // that wins over another verse's break as well.
     if (asked && !asked.has(syllable.chordPositions[0])
-      && (injectedWhole || (lineScores.get(syllable.chordPositions[0]) ?? 0) < vetoBelow)) continue;
+      && (injectedWhole || optionalBreaks?.has(syllable.chordPositions[0])
+        || (lineScores.get(syllable.chordPositions[0]) ?? 0) < vetoBelow)) continue;
 
     if (!opensWord(syllable)) {
       // The break cannot stand inside a word -- emission would drop it, leaving this verse a
@@ -13173,6 +13262,8 @@ ChScore.prototype._segmentRuns = function (syllables, runs, applyTemplate = fals
   const templatedByLine = new Map();
   // Lines whose stanzas were injected whole, with their own line ends: they take no others'
   const injectedWholeLines = new Set();
+  // Where the template lets a line divide but needn't (written as <wbr>)
+  const optionalByLine = new Map();
   for (const run of runs) {
     const key = run.lyricLineId ?? '';
     if (!askedByLine.has(key)) askedByLine.set(key, new Set());
@@ -13180,7 +13271,9 @@ ChScore.prototype._segmentRuns = function (syllables, runs, applyTemplate = fals
     // A caller's template is explicit instruction, so it comes before the printed verses --
     // a fact about the score being parsed -- which in turn come before anything inferred.
     // Line ends given with injected syllables are instruction too, just after the template.
-    const templated = applyTemplate ? this._lyricLineBreaksForRun(run, sungChordPositions) : null;
+    const fromTemplate = applyTemplate ? this._lyricLineBreaksForRun(run, sungChordPositions) : null;
+    const templated = fromTemplate?.breaks ?? null;
+    for (const chordPosition of fromTemplate?.optional ?? []) this._addToSetMap(optionalByLine, key, chordPosition);
     const injected = applyTemplate && !templated ? this._injectedBreaksForRun(run) : null;
     const instructed = new Set(templated ?? injected?.breaks ?? []);
     let breaks = templated;
@@ -13199,7 +13292,7 @@ ChScore.prototype._segmentRuns = function (syllables, runs, applyTemplate = fals
   }
   return { starts: shared, askedByLine: askedByLine, openInAllLines: openInAllLines,
     templatedByLine: templatedByLine, injectedWholeLines: injectedWholeLines,
-    breakCost: breakCost, scoresByLine: scoresByLine };
+    optionalByLine: optionalByLine, breakCost: breakCost, scoresByLine: scoresByLine };
 }
 
 // Walk the song in sung order — through repeats, endings and jumps — yielding one entry
@@ -13346,6 +13439,15 @@ ChScore.prototype._cliticAt = function (trimmed, leadingPunctuation) {
   }
   return null;
 }
+
+// After a dash inside a line, how each language's hymnals print the next word: closed up
+// ("grace—how") or with the dash spaced on both sides ("kosten – süß"). A line may still
+// break after the dash either way. Languages not listed keep the spacing the words have.
+ChScore.prototype._dashSpacing = { en: 'closed', tl: 'closed', de: 'spaced', pt: 'spaced', ru: 'spaced' };
+
+// Languages printed without spaces between words (Japanese hymnals close up 93% of the syllables
+// a score sets apart); a half-line that may divide still takes an ideographic space.
+ChScore.prototype._unspacedLanguages = new Set(['ja']);
 
 // Known words with hyphens for lookup when extracting lyrics ("latter-day"), by
 // language (see the `lang` input-data field in ChScore.prototype.load). Four languages,
@@ -13884,9 +13986,16 @@ ChScore.prototype._wordBuilder = function () {
     render(annotated) {
       const all = this.all();
 
-      // A space between words, or ' <wbr>' where the line may divide (SPACE_TAB).
-      // TODO: Space Japanese half-lines apart at a <wbr>, as printed, not only allow a break
-      const space = (word) => word.endsWithWordBreak ? ' <wbr>' : ' ';
+      // A space between words, or ' <wbr>' where the line may divide (SPACE_TAB); none after
+      // a dash where the language closes it up (_dashSpacing), and none at all in a language
+      // printed without spaces (_unspacedLanguages) but an ideographic one where the line may divide.
+      const lang = self._scoreData.scoreMetadata?.lang;
+      const dashSpacing = self._dashSpacing[lang] ?? null;
+      const unspaced = self._unspacedLanguages.has(lang);
+      const endsWithDash = (word) => /[—–]$/.test(word.text);
+      const space = (word) => (unspaced ? (word.endsWithWordBreak ? '\u3000' : '')
+        : dashSpacing === 'closed' && endsWithDash(word) ? '' : ' ')
+        + (word.endsWithWordBreak ? '<wbr>' : '');
 
       // A styling change doesn't happen mid-word, so consecutive words with the
       // same styling are one <em>/<strong> span — "one, two, three." stays a
@@ -13894,7 +14003,8 @@ ChScore.prototype._wordBuilder = function () {
       // spans a line break, so the markup stays inside its own line.
       const runs = [];
       for (const word of all) {
-        const wordText = annotated ? self._annotatedWord(word) : word.text;
+        let wordText = annotated ? self._annotatedWord(word) : word.text;
+        if (dashSpacing === 'spaced' && endsWithDash(word)) wordText = wordText.replace(/(\S)([—–])$/, '$1 $2');
         const current = runs.at(-1);
         if (current && !current.lastWord.endsLine && current.italic === word.italic && current.bold === word.bold) {
           current.text += `${space(current.lastWord)}${wordText}`;

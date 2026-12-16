@@ -2183,7 +2183,7 @@ describe('_optimizeMusicXml() — credit styling', () => {
     // Keyed by the text the block will be read from, with the styling words dropped
     // from the family name now that font-style carries them
     expect(score._textBlockStyles.get('<em>Words:</em> Anon.'))
-      .toEqual({ fontFamily: 'McKay Neue ldsLat, text', fontSize: '7', halign: null, y: null, x: null, page: 1, creditType: null });
+      .toEqual([{ fontFamily: 'McKay Neue ldsLat, text', fontSize: '7', halign: null, y: null, x: null, page: 1, creditType: null }]);
   });
 
   it('should set the credit\u2019s halign aside, since Verovio reads justify instead', () => {
@@ -2191,7 +2191,19 @@ describe('_optimizeMusicXml() — credit styling', () => {
     const musicXml = creditXml(['justify="left" halign="center"', 'Llevaremos Su verdad al mundo']);
     score._optimizeMusicXml(musicXml);
 
-    expect(score._textBlockStyles.get('Llevaremos Su verdad al mundo').halign).toBe('center');
+    expect(score._textBlockStyles.get('Llevaremos Su verdad al mundo')[0].halign).toBe('center');
+  });
+
+  it('should set aside each of two credits with the same text', () => {
+    // A title, and the same title repeated as page 2's running header
+    const musicXml = '<score-partwise>' +
+      '<credit page="1"><credit-words font-size="16" default-y="1586">Venez, joyeux !</credit-words></credit>' +
+      '<credit page="2"><credit-words font-size="16" default-y="1570">Venez, joyeux !</credit-words></credit>' +
+      '</score-partwise>';
+    score._optimizeMusicXml(musicXml);
+
+    expect(score._textBlockStyles.get('Venez, joyeux !').map(style => [style.page, style.y]))
+      .toEqual([[1, 1586], [2, 1570]]);
   });
 
   it('should put a credit on page 1', () => {
@@ -2661,7 +2673,7 @@ describe('_getScoreMetadata()', () => {
     // Finale engraves a title centered on the page but justified left, so Verovio writes
     // halign="left" onto the <rend> and the block reads as left-aligned. The credit's own
     // halign was set aside before conversion (see _optimizeMusicXml), and wins here.
-    score._textBlockStyles = new Map([['Llevaremos Su verdad al mundo', { halign: 'center' }]]);
+    score._textBlockStyles = new Map([['Llevaremos Su verdad al mundo', [{ halign: 'center' }]]]);
     const metadata = score._getScoreMetadata(buildMei({
       pgHead: '<pgHead><rend halign="left" valign="top">Llevaremos Su verdad al mundo</rend>' +
               '<rend halign="center" valign="top">1 Nefi 1:1 | Alma 53:18–22</rend></pgHead>',
@@ -2671,6 +2683,22 @@ describe('_getScoreMetadata()', () => {
     // No credit style set aside for this one, so the <rend> still speaks for it
     expect(metadata.textBlocks[1].halign).toBe('center');
     expect(metadata.title).toBe('Llevaremos Su verdad al mundo');
+    score._textBlockStyles = new Map();
+  });
+
+  it('should match credits with the same text to their own styles, in order', () => {
+    // The page-1 title and its page-2 running header: each keeps its own page
+    score._textBlockStyles = new Map([['Venez, joyeux !', [
+      { halign: 'center', fontSize: '16', page: 1, y: 1586 },
+      { halign: 'center', fontSize: '16', page: 2, y: 1570 },
+    ]]]);
+    const metadata = score._getScoreMetadata(buildMei({
+      pgHead: '<pgHead><rend halign="center" valign="top">Venez, joyeux !</rend>' +
+              '<rend halign="center" valign="top">Venez, joyeux !</rend></pgHead>',
+    }));
+
+    expect(metadata.textBlocks.map(block => block.page).sort()).toEqual([1, 2]);
+    expect(metadata.title).toBe('Venez, joyeux !');
     score._textBlockStyles = new Map();
   });
 
