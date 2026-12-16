@@ -2067,6 +2067,16 @@ describe('a descant marked with the verse it joins in on', () => {
       expect(score._countMeasureVoices([layer], {})).toEqual({ 1: 1, 2: 1 });
     });
 
+    it('should count voices by written note values where the score has no @dur.ppq', () => {
+      // Two layers: triplet eighths over a quarter, then a dotted quarter and eighth over a half
+      const layers = [...parse(`<staff>
+        <layer><tuplet num="3" numbase="2"><note dur="8"/><note dur="8"/><note dur="8"/></tuplet>
+          <note dur="4" dots="1"/><note dur="8"/></layer>
+        <layer><note dur="4"/><note grace="unacc" dur="8"/><note dur="2"/></layer>
+      </staff>`).querySelectorAll('layer')];
+      expect(score._countMeasureVoices(layers, {})).toEqual({ 2: 5 });
+    });
+
     it('should open a parts section only at words naming who sings', () => {
       // A pronunciation line ("(frer", "too-lay") or a pass ("2nd time") isn't a change of voicing
       const texts = ['(frer', 'too-lay', '2nd time', 'Duet', '제창'];

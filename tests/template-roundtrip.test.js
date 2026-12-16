@@ -53,11 +53,11 @@ const shapeParts = (parts) => (parts ?? []).map(part => ({
   ]),
 }));
 
-const load = async (scoreContent, extra = {}) => {
+const load = async (scoreContent, extra = {}, format = 'musicxml') => {
   document.body.innerHTML = '<div id="score-container"></div>';
   ChScore.prototype._drawScore = function () {};
   const score = new ChScore('#score-container');
-  await score.load('musicxml', {
+  await score.load(format, {
     scoreContent: scoreContent,
     midiNoteSequence: buildFixedMock(0),
     ...extra,
@@ -129,6 +129,12 @@ describe('parts and sections round-trip through their templates', { timeout: 600
 
       it('should report the same parts template when the parts object is given', async () => {
         const score = await load(content, { parts: derived.parts });
+        expect(score._scoreData.templates.partsTemplateCp).toBe(derived.partsTemplate);
+      });
+
+      it('should derive the same parts from MEI with no @dur.ppq', async () => {
+        const mei = (await load(content))._scoreData.meiStringOriginal.replace(/ dur\.ppq="\d+"/g, '');
+        const score = await load(mei, {}, 'mei');
         expect(score._scoreData.templates.partsTemplateCp).toBe(derived.partsTemplate);
       });
 

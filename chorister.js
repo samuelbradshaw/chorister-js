@@ -8164,12 +8164,23 @@ ChScore.prototype._soundingNotes = function (event) {
 }
 
 ChScore.prototype._countMeasureVoices = function (layers, counts = {}) {
+  const eventsByLayer = layers.map(layer => this._layerEvents(layer));
+  // Verovio writes @dur.ppq when it converts MusicXML, but MEI and ABC scores may not have it,
+  // so their durations come from the written note values. The two are in different units, so a
+  // measure uses one or the other. Whole ticks keep tuplets in separate layers lined up: this
+  // many to a quarter note divides evenly by triplets, quintuplets and septuplets of 64ths.
+  const CH_TICKS_PER_QUARTER = 6720;
+  const hasPpq = eventsByLayer.some(events => events.some(event => event.hasAttribute('dur.ppq')));
+  const durationOf = event => (hasPpq
+    ? Number.parseInt(event.getAttribute('dur.ppq') ?? '0')
+    : Math.round(this._meiDurationTstamps(event) * CH_TICKS_PER_QUARTER)) || 0;
+
   const spans = [];
-  for (const layer of layers) {
+  for (const events of eventsByLayer) {
     let time = 0;
-    for (const event of this._layerEvents(layer)) {
+    for (const event of events) {
       const notes = this._soundingNotes(event).length;
-      const duration = Number.parseInt(event.getAttribute('dur.ppq') ?? '0') || 0;
+      const duration = durationOf(event);
       if (notes > 0) spans.push({ start: time, end: time + duration, notes });
       time += duration;
     }
